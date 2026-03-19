@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Escáner InventarioPRO</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:#0f172a;color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:24px 16px}
+.logo{font-size:48px;margin-bottom:8px}
+h1{font-size:20px;font-weight:700;margin-bottom:6px;text-align:center}
+.sub{font-size:13px;color:#94a3b8;text-align:center;line-height:1.6;margin-bottom:24px;max-width:380px}
+
+.cam-wrap{position:relative;width:100%;max-width:400px;border-radius:20px;overflow:hidden;background:#000;aspect-ratio:3/4;margin-bottom:16px;box-shadow:0 0 0 3px #3b82f6}
+video{width:100%;height:100%;object-fit:cover;display:block}
+.scan-line{position:absolute;left:10%;right:10%;height:3px;background:linear-gradient(90deg,transparent,#ef4444,transparent);animation:scan 2s ease-in-out infinite;top:30%}
+@keyframes scan{0%,100%{top:25%}50%{top:70%}}
+.corners{position:absolute;inset:0;pointer-events:none}
+.corner{position:absolute;width:28px;height:28px;border-color:#3b82f6;border-style:solid}
+.corner.tl{top:12px;left:12px;border-width:3px 0 0 3px;border-radius:6px 0 0 0}
+.corner.tr{top:12px;right:12px;border-width:3px 3px 0 0;border-radius:0 6px 0 0}
+.corner.bl{bottom:12px;left:12px;border-width:0 0 3px 3px;border-radius:0 0 0 6px}
+.corner.br{bottom:12px;right:12px;border-width:0 3px 3px 0;border-radius:0 0 6px 0}
+.cam-hint{position:absolute;bottom:0;left:0;right:0;background:rgba(0,0,0,.7);text-align:center;font-size:12px;color:#cbd5e1;padding:10px}
+
+.btn{width:100%;max-width:400px;padding:16px;font-size:16px;font-weight:700;border:none;border-radius:14px;cursor:pointer;text-align:center;margin-bottom:10px}
+.btn-blue{background:#3b82f6;color:#fff}
+.btn-blue:active{background:#2563eb}
+.btn-red{background:#ef4444;color:#fff}
+.btn-ghost{background:#1e293b;color:#94a3b8;border:1px solid #334155}
+
+.result-box{display:none;background:#0f2a1a;border:2px solid #22c55e;border-radius:16px;padding:20px;width:100%;max-width:400px;text-align:center;margin-bottom:16px}
+.result-lbl{font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px}
+.result-code{font-family:monospace;font-size:22px;font-weight:700;color:#22c55e;word-break:break-all;margin-bottom:10px}
+.result-status{font-size:13px;color:#86efac}
+
+.status-bar{font-size:12px;color:#64748b;text-align:center;margin-bottom:16px;min-height:18px}
+
+.error-box{display:none;background:#1a0a0a;border:1px solid #7f1d1d;border-radius:14px;padding:16px;width:100%;max-width:400px;font-size:13px;color:#fca5a5;line-height:1.6;margin-bottom:16px;text-align:left}
+.error-title{font-weight:700;margin-bottom:8px;font-size:14px}
+</style>
+</head>
+<body>
+
+<div class="logo">📷</div>
+<h1>Escáner InventarioPRO</h1>
+<p class="sub">Esta página se abre fuera de la app para poder acceder a la cámara. Escanea el código y se enviará automáticamente.</p>
+
+<div id="cam-area" style="width:100%;max-width:400px;display:none">
+  <div class="cam-wrap" id="cam-wrap">
+    <video id="cam-video" autoplay playsinline muted></video>
+    <div class="scan-line"></div>
+    <div class="corners">
+      <div class="corner tl"></div><div class="corner tr"></div>
+      <div class="corner bl"></div><div class="corner br"></div>
+    </div>
+    <div class="cam-hint">Centra el código entre las esquinas azules</div>
+  </div>
+</div>
+
+<div class="result-box" id="result-box">
+  <div class="result-lbl">Código detectado</div>
+  <div class="result-code" id="result-code"></div>
+  <div class="result-status" id="result-status"></div>
+</div>
+
+<div class="error-box" id="error-box">
+  <div class="error-title" id="error-title"></div>
+  <div id="error-detail"></div>
+</div>
+
+<div class="status-bar" id="status-bar">Listo para escanear</div>
+
+<button class="btn btn-blue" id="btn-main" onclick="toggleScanner()">📷 Activar Cámara</button>
+<button class="btn btn-ghost" onclick="cerrar()">← Volver a la app</button>
+
+<script>
+// ─────────────────────────────────────────────
+//  Config
+// ─────────────────────────────────────────────
+const params   = new URLSearchParams(window.location.search);
+const TARGET   = params.get('target') || null;
+const ORIGEN   = params.get('origin') || '*';
+const OPENER   = window.opener;
+
+let camStream  = null;
+let escaneando = false;
+
+// ─────────────────────────────────────────────
+//  UI helpers
+// ─────────────────────────────────────────────
+function setStatus(msg){ document.getElementById('status-bar').textContent = msg; }
+
+function mostrarError(titulo, detalle){
+  const box = document.getElementById('error-box');
+  document.getElementById('error-title').textContent  = titulo;
+  document.getElementById('error-detail').textContent = detalle;
+  box.style.display = 'block';
+}
+function ocultarError(){ document.getElementById('error-box').style.display = 'none'; }
+
+// ─────────────────────────────────────────────
+//  Escáner
+// ─────────────────────────────────────────────
+async function toggleScanner(){
+  if(escaneando){ detener(); return; }
+  await iniciar();
+}
+
+async function iniciar(){
+  ocultarError();
+  const btn = document.getElementById('btn-main');
+  btn.textContent = '⏳ Solicitando permiso...';
+  btn.disabled = true;
+
+  // 1. BarcodeDetector disponible?
+  if(!('BarcodeDetector' in window)){
+    btn.textContent = '📷 Activar Cámara'; btn.disabled = false;
+    mostrarError(
+      '❌ Escáner no disponible en este navegador',
+      'Necesitas abrir esta página con Google Chrome en un teléfono Android. En iPhone o PC el escáner de cámara no está soportado. Usa el campo de búsqueda manual en la app.'
+    );
+    return;
+  }
+
+  // 2. HTTPS / contexto seguro?
+  if(!window.isSecureContext){
+    btn.textContent = '📷 Activar Cámara'; btn.disabled = false;
+    mostrarError('❌ Página sin HTTPS','La cámara solo funciona en páginas seguras (HTTPS). Asegúrate de que la URL empiece con https://');
+    return;
+  }
+
+  // 3. Permiso actual
+  if(navigator.permissions){
+    try{
+      const p = await navigator.permissions.query({name:'camera'});
+      if(p.state === 'denied'){
+        btn.textContent = '📷 Activar Cámara'; btn.disabled = false;
+        mostrarError(
+          '❌ Permiso de cámara bloqueado',
+          'Toca el candado 🔒 en la barra de dirección del navegador → Permisos del sitio → Cámara → Permitir. Luego recarga la página.'
+        );
+        return;
+      }
+      setStatus(p.state === 'granted' ? '✅ Permiso concedido — iniciando...' : '⏳ Esperando que aceptes el permiso...');
+    }catch(e){}
+  }
+
+  // 4. Pedir cámara
+  try{
+    let stream;
+    try{
+      stream = await navigator.mediaDevices.getUserMedia({
+        video:{ facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720} }
+      });
+    }catch(e){
+      if(e.name==='OverconstrainedError'||e.name==='ConstraintNotSatisfiedError'){
+        stream = await navigator.mediaDevices.getUserMedia({video:true});
+      }else{ throw e; }
+    }
+
+    camStream  = stream;
+    escaneando = true;
+
+    const v = document.getElementById('cam-video');
+    v.srcObject = stream;
+    try{ await v.play(); }catch(e){}
+
+    document.getElementById('cam-area').style.display = 'block';
+    btn.textContent = '⏹ Detener escáner';
+    btn.className   = 'btn btn-red';
+    btn.disabled    = false;
+    setStatus('🔍 Buscando código...');
+
+    detectar(v);
+
+  }catch(err){
+    btn.textContent = '📷 Activar Cámara';
+    btn.className   = 'btn btn-blue';
+    btn.disabled    = false;
+
+    if(err.name==='NotAllowedError'||err.name==='PermissionDeniedError'){
+      mostrarError(
+        '❌ Permiso denegado',
+        'Toca el candado 🔒 en la barra de dirección → Permisos del sitio → Cámara → Permitir. Luego recarga.'
+      );
+    }else if(err.name==='NotFoundError'){
+      mostrarError('❌ Sin cámara','No se encontró ninguna cámara en este dispositivo.');
+    }else if(err.name==='NotReadableError'||err.name==='TrackStartError'){
+      mostrarError('❌ Cámara ocupada','La cámara está siendo usada por otra aplicación. Ciérrala y vuelve a intentar.');
+    }else{
+      mostrarError('❌ Error: ' + (err.name||'desconocido'), err.message||'');
+    }
+    setStatus('Error al acceder a la cámara');
+  }
+}
+
+function detener(){
+  if(camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; }
+  escaneando = false;
+  document.getElementById('cam-area').style.display = 'none';
+  const btn = document.getElementById('btn-main');
+  btn.textContent = '📷 Activar Cámara';
+  btn.className   = 'btn btn-blue';
+  btn.disabled    = false;
+  setStatus('Escáner detenido.');
+}
+
+async function detectar(video){
+  let det;
+  try{
+    det = new BarcodeDetector({
+      formats:['qr_code','code_128','code_39','ean_13','ean_8','upc_a','upc_e','itf','codabar','data_matrix','pdf417','aztec']
+    });
+  }catch(e){ det = new BarcodeDetector(); }
+
+  const loop = async () => {
+    if(!camStream||!escaneando) return;
+    if(!video||video.readyState<2||video.paused||video.ended){
+      requestAnimationFrame(loop); return;
+    }
+    try{
+      const codes = await det.detect(video);
+      if(codes.length>0){ codigoDetectado(codes[0].rawValue); return; }
+    }catch(e){ if(!camStream) return; }
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
+// ─────────────────────────────────────────────
+//  Resultado y envío
+// ─────────────────────────────────────────────
+function codigoDetectado(val){
+  detener();
+
+  const box    = document.getElementById('result-box');
+  const codeEl = document.getElementById('result-code');
+  const statEl = document.getElementById('result-status');
+
+  codeEl.textContent = val;
+  box.style.display  = 'block';
+
+  // Intentar enviar al opener (la app principal)
+  let enviado = false;
+  if(OPENER && !OPENER.closed){
+    try{
+      OPENER.postMessage({ type:'BARCODE_SCANNED', code:val, target:TARGET }, '*');
+      enviado = true;
+    }catch(e){}
+  }
+
+  if(enviado){
+    statEl.textContent = '✅ Enviado a la app — cerrando...';
+    setStatus('Código enviado correctamente');
+    setTimeout(()=>window.close(), 1800);
+  }else{
+    statEl.textContent = '⚠️ Cópialo manualmente en el campo de búsqueda de la app';
+    setStatus('Copia el código de arriba en la app y cierra esta ventana');
+    // Copiar al portapapeles automáticamente
+    if(navigator.clipboard){
+      navigator.clipboard.writeText(val).then(()=>{
+        statEl.textContent = '📋 Copiado al portapapeles — pégalo en la app';
+      }).catch(()=>{});
+    }
+  }
+}
+
+function cerrar(){
+  detener();
+  if(OPENER && !OPENER.closed) OPENER.focus();
+  window.close();
+  // Si window.close() no funciona (el usuario no abrió esta ventana via JS):
+  setStatus('Puedes cerrar esta pestaña manualmente.');
+}
+
+// Iniciar automáticamente si viene ?autostart=1
+if(params.get('autostart')==='1'){
+  window.addEventListener('load', ()=> setTimeout(iniciar, 400));
+}
+</script>
+</body>
+</html>
